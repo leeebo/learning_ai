@@ -204,7 +204,7 @@
         <span class="tag">DAY 14</span>
         <h2>LLM Runtime</h2>
         <p>把模型包、生成循环与异构 backend 组织成可观测执行路径</p>
-        <span class="sr-only" data-search-keywords>Context 一次推理会话持有的 token 和 KV 状态。 Cancellation 中止已失效请求并释放资源的机制。 Backend 把 runtime 请求映射到特定硬件的实现层。 Offload 把部分层或子图交给加速器执行。  理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样与流式取消，并能用分层验收矩阵比较 CPU、GPU、NPU backend、编译方式、子图分区和 fallback。</span>
+        <span class="sr-only" data-search-keywords>Context 一次推理会话持有的 token 和 KV 状态。 Cancellation 中止已失效请求并释放资源的机制。 Backend 把 runtime 请求映射到特定硬件的实现层。 Offload 把部分层或子图交给加速器执行。  理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样、流式输出和取消。用分层验收矩阵比较 CPU、GPU、NPU 后端、编译方式、子图分区和回退，并判断什么时候值得卸载到 FPGA。</span>
         <span class="card-meta">20 分钟 · 历史 + 图解 + 动画</span>
         <span class="card-status" data-card-status></span>
       </a>

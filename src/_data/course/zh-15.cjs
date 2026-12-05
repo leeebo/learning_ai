@@ -463,7 +463,7 @@ const course = [
   revise(old[10], 14, {
     t: "LLM Runtime",
     s: "把模型包、生成循环与异构 backend 组织成可观测执行路径",
-    goal: "理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样与流式取消，并能用分层验收矩阵比较 CPU、GPU、NPU backend、编译方式、子图分区和 fallback。",
+    goal: "理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样、流式输出和取消。用分层验收矩阵比较 CPU、GPU、NPU 后端、编译方式、子图分区和回退，并判断什么时候值得卸载到 FPGA。",
     concept: ["模型加载、mmap 与进程资源", "Prefill/Decode、采样、流式与取消", "Runtime、图编译器、backend 与硬件层", "CPU/GPU/NPU 分区和边界复制", "Fallback、可观测性与框架验收"],
     analogy: "像一座带多条生产线的调度车间：runtime 接单、维护在制品并决定节拍，编译器生成工艺路线，各 backend 执行自己支持的工序；跨线搬运和返工必须被记录。",
     diagram: "model package → loader/compiler → runtime request loop\n                                  │\n       CPU baseline ↔ GPU delegate ↔ NPU partition\n queue → prefill → decode → sample → stream / cancel / reclaim",
@@ -474,7 +474,20 @@ const course = [
     lesson: [old[10].lesson[0], old[10].lesson[2], old[10].lesson[3], old[12].lesson[0], old[12].lesson[1], old[12].lesson[2], old[12].lesson[4]],
     pitfall: "把能加载模型当成框架适配完成，或只比较品牌与峰值 tokens/s。必须证明 tokenizer/模板一致、算子实际落到目标 backend、边界复制可解释、fallback 可见，且取消与异常能完整回收会话状态。",
     references: [["llama.cpp 官方仓库", "https://github.com/ggml-org/llama.cpp"], old[12].references[0], old[12].references[1]],
-    quiz: [old[10].quiz[0], old[12].quiz[0], old[12].quiz[2]],
+    quiz: [
+      old[10].quiz[0], old[12].quiz[0],
+      {
+        prompt: "FPGA 执行受支持的子图比 CPU 更快。为什么卸载后，完整请求仍可能变慢？",
+        options: [
+          "分区总会删掉所有不受支持的算子",
+          "分区边界的复制、同步和调度开销可能超过 kernel 省下的时间",
+          "只要子图更快，任何批量下的吞吐都一定更高",
+          "FPGA bitstream 会消除生成 token 之间的依赖",
+        ],
+        answer: 1,
+        explanation: "其余计算图仍要在别处执行，每个切分边界都可能搬运数据或同步设备。是否保留卸载，要看包含传输和回退的完整路径能否胜过 CPU 基线。",
+      },
+    ],
     readingMinutes: 20,
     keywords: [old[10].keywords[0], old[10].keywords[3], old[12].keywords[0], old[12].keywords[1]],
     recap: "前六天建立传统端侧模型执行链，Day 7–13 又补齐 LLM 的输入、架构、Attention、受限决策、KV 与模型包。本章把这些静态契约放进真实 runtime，请求调度与异构 backend 从此成为一条可追踪的数据和控制路径。",
@@ -486,6 +499,7 @@ const course = [
     },
     visual: old[12].visual,
     analogyDetail: old[10].analogyDetail,
+    supplement: require("./zh-fpga.cjs"),
   }),
   revise(old[15], 15, {
     t: "LLM 性能与 Infra",

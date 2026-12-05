@@ -24,6 +24,9 @@
       {% if day.history %}<a href="#history">{{ copy.historyTitle }}</a>{% endif %}
       <a href="#analogy">{{ copy.analogyTitle }}</a>
       <a href="#lesson">{{ copy.lessonTitle }}</a>
+      {%- if day.supplement %}
+      <a href="#{{ day.supplement.id }}">{{ day.supplement.title }}</a>
+      {%- endif %}
       {% if day.infra %}<a href="#infra">{{ copy.infraTitle }}</a>{% endif %}
       <a href="#process">{{ copy.processTitle }}</a>
       <a href="#lab">{{ copy.lab }}</a>
@@ -110,6 +113,22 @@
       <h2>{{ copy.lessonTitle }}</h2>
       {% for item in day.lesson %}<h3>{{ item.title }}</h3><p>{{ item.body }}</p>{% endfor %}
     </section>
+
+    {%- if day.supplement %}{% set supplement = day.supplement %}
+      <section id="{{ supplement.id }}" aria-labelledby="{{ supplement.id }}-title">
+        <h2 id="{{ supplement.id }}-title">{{ supplement.title }}</h2>
+        <p class="verification-date"><strong>{{ copy.verifiedOn }}</strong> <time datetime="{{ supplement.verifiedOn }}">{{ supplement.verifiedOn }}</time></p>
+        {% for item in supplement.sections %}
+          <h3>{{ item.title }}</h3>
+          {% for paragraph in item.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+        {% endfor %}
+        <h3>{{ supplement.exercise.title }}</h3>
+        <ol>{% for step in supplement.exercise.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+        <pre class="code"><code>{{ supplement.exercise.code }}</code></pre>
+        <h3>{{ copy.references }}</h3>
+        <ul class="reference-list">{% for ref in supplement.references %}<li><a href="{{ ref[1] }}" target="_blank" rel="noopener noreferrer">{{ ref[0] }}{{ copy.sourceSuffix }}</a></li>{% endfor %}</ul>
+      </section>
+    {%- endif %}
 
     {% if day.infra %}
       <section class="infra-section" id="infra">
