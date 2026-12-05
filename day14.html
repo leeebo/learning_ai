@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Day 14 · LLM Runtime</title>
-  <meta name="description" content="把模型包、生成循环与异构 backend 组织成可观测执行路径 — 理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样与流式取消，并能用分层验收矩阵比较 CPU、GPU、NPU backend、编译方式、子图分区和 fallback。">
+  <meta name="description" content="把模型包、生成循环与异构 backend 组织成可观测执行路径 — 理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样、流式输出和取消。用分层验收矩阵比较 CPU、GPU、NPU 后端、编译方式、子图分区和回退，并判断什么时候值得卸载到 FPGA。">
   <link rel="canonical" href="https://leeebo.github.io/learning_ai/day14.html">
   <link rel="alternate" hreflang="zh-CN" href="https://leeebo.github.io/learning_ai/day14.html">
   <link rel="alternate" hreflang="en" href="https://leeebo.github.io/learning_ai/en/day14.html">
@@ -85,6 +85,7 @@
       <a href="#history">历史发展脉络</a>
       <a href="#analogy">类比图解</a>
       <a href="#lesson">本章讲解</a>
+      <a href="#fpga">FPGA：从神经网络到 LLM</a>
 
       <a href="#process">动态过程演示</a>
       <a href="#lab">动手实验</a>
@@ -94,7 +95,7 @@
 
     <section id="goal">
       <h2>学习目标</h2>
-      <div class="callout">理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样与流式取消，并能用分层验收矩阵比较 CPU、GPU、NPU backend、编译方式、子图分区和 fallback。</div>
+      <div class="callout">理解 runtime 如何加载模型、管理会话、调度 Prefill/Decode、执行采样、流式输出和取消。用分层验收矩阵比较 CPU、GPU、NPU 后端、编译方式、子图分区和回退，并判断什么时候值得卸载到 FPGA。</div>
     </section>
 
     <section id="keywords">
@@ -199,6 +200,46 @@
       <h2>本章讲解</h2>
       <h3>先分清进程级资源与会话级状态</h3><p>权重映射、backend、线程池通常属于进程，可跨请求复用；token 序列、KV cache、采样器状态和停止条件属于会话，必须隔离。实现时为两类对象分别画生命周期：进程退出才释放权重，请求结束就归还 context。若把会话指针塞进全局单例，并发时会串写历史；若每次请求重载权重，TTFT 又会被初始化成本吞没。</p><h3>采样器是一条可复现的决策管线</h3><p>模型输出 logits 后，重复惩罚、温度缩放、top-k、top-p 与随机抽样按既定顺序改变候选分布；顺序或随机种子不同，输出就可能分叉。调试正确性时先使用贪心或固定种子，保存采样参数和首若干步 logits 摘要。面向工具调用还应使用语法或 schema 约束，但约束只保证结构可解析，不能证明命令被授权。</p><h3>流式返回必须与取消共用控制路径</h3><p>SSE、WebSocket 或分块 HTTP 只是输出通道；真正困难的是客户端断开后，decode 任务能否在下一安全点观察取消标志，停止排队并释放 KV。设计时让请求拥有明确状态机：排队、prefill、decode、完成、取消、失败，并保证每个终态只回收一次。用慢客户端、半包、超时和重复取消做故障注入，检查没有悬挂线程与内存泄漏。</p><h3>用四层模型拆解框架宣传语</h3><p>先分别写出模型格式、runtime、backend 与 kernel：GGUF 或导出图负责表达；runtime 管生命周期与调度；backend 接入 CPU/GPU/NPU；kernel 执行具体布局和 dtype。框架声称“支持某芯片”时，要追问哪些模型架构、哪些算子和量化类型真的走专用 kernel。只要其中一层版本不匹配，就可能加载失败、静默 fallback 或产生额外转换。</p><h3>Partition 的价值取决于边界而非节点占比</h3><p>delegate 通常选择连续且受支持的子图，边界处可能发生 device copy、layout transform、量化与反量化以及同步等待。即使 90% 节点被标记到 NPU，若剩余节点夹在每层中间，来回搬运仍会主导时延。评估时记录分区数量、每区输入输出字节和执行时间，并人工关闭 delegate 做对照；节点覆盖率只能作为线索，不能作为性能结论。</p><h3>AOT 与 JIT 是部署责任的重新分配</h3><p>AOT 在发布前完成 lowering、融合和目标代码生成，能缩小设备 runtime、减少启动抖动，却要求按芯片与形状管理产物；JIT 在现场适配更多动态情况，但带来编译时延、缓存与工具链依赖。固件或离线产品通常偏向 AOT，桌面应用可接受 JIT。无论哪种，都要把编译器版本、目标特性和生成配置纳入产物清单。</p><h3>框架选择应落到可维护的验收矩阵</h3><p>为候选框架列出目标 OS/芯片、模型架构、最大 context、量化格式、包体、冷启动、峰值内存、PP/TG、功耗、许可证和调试能力。再准备正常、边界与失败模型：含一个不支持算子、动态 shape 和低内存场景，观察报错与 fallback 是否可见。版本升级后重跑同一矩阵；能持续解释回归的第二名，常比一次基准领先却不可诊断的方案更适合产品。</p>
     </section>
+      <section id="fpga" aria-labelledby="fpga-title">
+        <h2 id="fpga-title">FPGA：从神经网络到 LLM</h2>
+        <p class="verification-date"><strong>技术状态核验日期：</strong> <time datetime="2026-12-05">2026-12-05</time></p>
+
+          <h3>传统神经网络：已有落地的是推理，不是通用训练</h3>
+          <p>现场可编程门阵列（FPGA）配置的是电路，而不只是换一套指令来执行。查找表（LUT）实现逻辑，触发器保存寄存状态，片上块 RAM（BRAM）存放数据块或 FIFO，DSP 块负责乘加（MAC）等运算。形状固定的量化 CNN 可以让像素依次流过行缓冲、卷积、激活和池化，在片上复用数据，避免每个阶段都把整帧中间结果写出去。只有缓冲区能持续供数、布线后仍满足时序，多开的并行通道才有价值。</p><p>这不只是实验室设想：微软在 2018 年报告，Project Brainwave 用 FPGA 实现的软处理器和数据中心互连，为 Bing 智能搜索执行低批量的预训练深度神经网络推理。FINN 提供的是另一类证据：它的官方工具链和硬件示例展示了如何为特定量化网络生成流式数据通路。这两个案例都不能说明 FPGA 更适合做大模型训练，也不能说明每种模型都好映射。</p>
+
+          <h3>LLM 推理：研究已经演示了什么</h3>
+          <p>Prefill 可以一起处理提示里的多个位置，适合做分块矩阵乘法并复用权重。批量为 1 的 Decode 通常以矩阵–向量运算为主，反复读取权重并访问不断增长的 KV Cache；后续 token 仍依赖上一次生成结果。定制低比特乘加、算子融合和片上缓冲能节约带宽，但激活向量放得进片上，不代表权重和 KV Cache 也放得进。估算一下：70 亿个 4 bit 权重约占 3.5 GB，还没算元数据。假如每个 token 都要从外部内存读完这些权重，要做到每秒 10 个 token，光权重就需要约 35 GB/s。实际 DDR 或 HBM 带宽、可用容量、不支持的算子以及主机传输，都可能主导最终性能。</p><p>FlightLLM（2024）把 LLaMA2-7B 映射到带 HBM 的 Alveo U280，并把 Decode 的中间激活留在片上。Hummingbird（2025）报告在 KV260、ZCU104 等嵌入式 FPGA 板上运行 LLaMA3-8B，并借助卸载绕过内存限制。这些是真实硬件上的研究演示，受模型、精度、内存和工作负载限制；它们不能证明 FPGA 可普遍替代 GPU 或专用 ASIC 来服务 LLM，也不能说明接在 SPI 上的小板可以运行这些模型。沿用 Day 15 的首 token 延迟（TTFT）、token 间隔（ITL）、吞吐与能耗指标，测量包括主机工作和回退在内的完整请求。</p>
+
+          <h3>展望：可重构硬件什么时候值得用</h3>
+          <p>最靠谱的切入点是一个已定位的瓶颈。传感器旁的 FPGA 可以用有界延迟做流式裁剪、缩放或特征提取，减少发往主机的数据，而不在板上运行模型。低批量且长期稳定的模型，若精度和有效内存带宽都达标，可考虑定制低比特或结构化稀疏通路。在服务器上，若瓶颈确实是链路，可编程网卡逻辑可能帮助移动或打包 KV 数据，但必须维护顺序、隔离和背压。这些是候选方向，不是对普及率的预测，也不保证有收益。</p><p>小任务先测优化后的 CPU 或 MCU 基线；模型需要频繁变化，或计算图已被现有后端很好覆盖时，先试 runtime 支持的 GPU 或 NPU。只有量实了 I/O、延迟或精度需求仍未满足，并且工作负载足够稳定，才考虑用 FPGA，承担 RTL、布局布线、验证、bitstream 更新和板卡成本。若出货量高、工作负载稳定且开发投入可收回，固定功能 ASIC 可能更合适。比较时对齐模型质量和服务目标，看尾延迟、整机功耗和维护成本，而不是峰值 MAC 数。</p>
+
+          <h3>ESP32 开发者入门：带时钟的自定义外设</h3>
+          <p>可以把 FPGA 想成 ESP32 旁边的自定义外设。有时钟的状态机更像 SPI 控制器，而不是 FreeRTOS 任务；多个状态机可以在同一个时钟沿推进。ready/valid FIFO 像 DMA 环形队列，都靠握手交接所有权；区别是 RTL 里 valid 为高但 ready 为低时，发送方必须保持数据稳定。用时钟周期、流水线延迟（离结果出来多少拍）和启动间隔（能隔多少拍接收一组新输入）来思考，而不是按 C 语句顺序或 ISR 响应时间来推演。</p><p>从 Verilog 或 SystemVerilog 仿真开始：先做计数器，再做下面带复位和背压的有符号点积。接着针对手头板卡综合，约束时钟和引脚，检查 LUT、DSP、BRAM 用量和布线后时序，再相信能跑到的频率。如果 SPI 和计算时钟没有受约束的关系，要按两个时钟域处理，用正确的跨域握手或异步 FIFO。让 ESP32 继续掌管传感器、协议校验、超时和回退；LLM 与请求调度留在算力充足的边缘主机。</p>
+
+        <h3>动手练习：一个 INT8 点积能跑赢 SPI 往返吗？</h3>
+        <ol><li>不用买板。运行下方 Python 3 参考代码。它只累加 4 个有符号 INT8 乘积，不做缩放、加偏置、饱和或再量化。验证 0、19、−1274 和最大正和 65536。通用四项累加器至少需要 18 个有符号位，返回时符号扩展到 32 位。</li><li>再仿真一个 RTL 模块：每次请求接收四个样本，先用第一组权重。对比复用一个 MAC 和并行实现。连续送入请求、暂停接收输出，并在有请求处理中途复位。检查结果与参考一致，停顿时输出保持稳定；除复位丢弃在途请求外，不漏不重。换成四个 −128 权重再测一次，验证位宽。记录无停顿时首个结果要多少拍、相邻输入能隔多少拍。</li><li>以 10 MHz、单数据线估算两次顺序 SPI 事务：8 字节请求（16 位序号、操作码、保留字节、四个 INT8 样本）和 8 字节回复（回显序号、状态、保留字节、有符号 INT32 和），多字节字段用小端。纯线速下限是 12.8 µs。假设本地点积只用 5 µs，即使 FPGA 计算耗时为零，单次请求卸载也已经输了。这个下限不包括片选间隔、驱动与排队、等待结果和计算时间；仿真拍数既测不到这些开销，也不能证明板子达到某个时钟频率。</li><li>可选上板：确认两边 I/O 电平兼容并共地。先让 ESP32 作为 SPI 主机用轮询，每次只保留一个在途请求。FPGA 锁存好稳定的回复后，用自身持续运行的时钟驱动 READY GPIO，而不是等待此时空闲的 SPI 时钟。ESP32 在 READY 后给出时钟读回数据，校验回显序号和状态。超时就采用本地结果；若迟到的回复随后到达，先读出并丢弃，若外设一直卡住，就先复位外设，再恢复卸载。</li><li>反复用相同向量测纯 CPU 路径和完整卸载路径的 p50/p95，将传输和回退计入。如果每次传一个点积反而更慢，参考目标芯片的 ESP-IDF 文档，使用队列或 DMA 试批量传输，或让 FPGA 直接处理传感器数据流、只回传摘要。两种方式都没有收益时，就保留 CPU 路径。</li></ol>
+        <pre class="code"><code>weights = (3, -2, 1, -4)
+
+def dot4(x, w):
+    assert len(x) == len(w) == 4
+    assert all(-128 &lt;= v &lt;= 127 for v in (*x, *w))
+    return sum(a * b for a, b in zip(x, w))
+
+vectors = [
+    ((0, 0, 0, 0), weights, 0),
+    ((5, -3, 2, 1), weights, 19),
+    ((-128, 127, -128, 127), weights, -1274),
+    ((-128,) * 4, (-128,) * 4, 65536),
+]
+for x, w, expected in vectors:
+    assert dot4(x, w) == expected
+
+request_bytes, reply_bytes, spi_hz = 8, 8, 10_000_000
+wire_us = (request_bytes + reply_bytes) * 8 / spi_hz * 1_000_000
+print(f&quot;{wire_us:.1f} us&quot;)</code></pre>
+        <h3>延伸阅读</h3>
+        <ul class="reference-list"><li><a href="https://www.microsoft.com/en-us/research/publication/serving-dnns-real-time-datacenter-scale-project-brainwave/" target="_blank" rel="noopener noreferrer">微软研究院：Project Brainwave 的生产应用（官方/原始资料）</a></li><li><a href="https://xilinx.github.io/finn/" target="_blank" rel="noopener noreferrer">AMD 研究团队：FINN 量化数据流工具链（官方/原始资料）</a></li><li><a href="https://arxiv.org/abs/2401.03868" target="_blank" rel="noopener noreferrer">FlightLLM 原始论文（官方/原始资料）</a></li><li><a href="https://arxiv.org/abs/2507.03308" target="_blank" rel="noopener noreferrer">Hummingbird 原始预印本（官方/原始资料）</a></li><li><a href="https://steveicarus.github.io/iverilog/usage/getting_started.html" target="_blank" rel="noopener noreferrer">Icarus Verilog：仿真器入门（官方/原始资料）</a></li><li><a href="https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/spi_master.html" target="_blank" rel="noopener noreferrer">乐鑫：ESP-IDF SPI 主机与 DMA（官方/原始资料）</a></li></ul>
+      </section>
 
 
 
@@ -291,7 +332,7 @@ for request in scheduler:
     <section class="quiz" id="quiz" aria-labelledby="quiz-title-14">
       <h2 id="quiz-title-14">核心测试</h2>
       <p>完成 3 道单选题后提交；提交前不会显示答案。</p>
-      <form class="quiz-form" data-quiz-payload="%5B%7B%22prompt%22%3A%22TTFT%20%E4%B8%BB%E8%A6%81%E5%8C%85%E5%90%AB%E5%93%AA%E4%BA%9B%E9%98%B6%E6%AE%B5%EF%BC%9F%22%2C%22options%22%3A%5B%22%E4%BB%85%20Decode%20%E9%87%87%E6%A0%B7%22%2C%22%E8%AF%B7%E6%B1%82%E5%A4%84%E7%90%86%E3%80%81tokenize%E3%80%81prefill%20%E4%B8%8E%E9%A6%96%20token%20%E4%BA%A7%E7%94%9F%E5%89%8D%E7%9A%84%E5%B7%A5%E4%BD%9C%22%2C%22%E4%BB%85%E7%BD%91%E7%BB%9C%20DNS%22%2C%22%E4%BB%85%E6%A8%A1%E5%9E%8B%E4%B8%8B%E8%BD%BD%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22%E9%A6%96%20token%20%E5%89%8D%E5%BF%85%E9%A1%BB%E5%A4%84%E7%90%86%E8%BE%93%E5%85%A5%E5%B9%B6%E6%89%A7%E8%A1%8C%20prompt%20prefill%EF%BC%9B%E5%9B%A0%E6%AD%A4%20TTFT%20%E5%92%8C%E5%90%8E%E7%BB%AD%20tokens%2Fs%20%E5%8F%97%E4%B8%8D%E5%90%8C%E5%B7%A5%E4%BD%9C%E8%B4%9F%E8%BD%BD%E4%B8%BB%E5%AF%BC%E3%80%82%22%7D%2C%7B%22prompt%22%3A%22ONNX%20Runtime%20Execution%20Provider%20%E7%9A%84%E8%81%8C%E8%B4%A3%E6%98%AF%EF%BC%9F%22%2C%22options%22%3A%5B%22%E8%AE%AD%E7%BB%83%20tokenizer%22%2C%22%E8%AF%86%E5%88%AB%E5%B9%B6%E6%89%A7%E8%A1%8C%E8%87%AA%E5%B7%B1%E6%94%AF%E6%8C%81%E7%9A%84%E8%8A%82%E7%82%B9%E6%88%96%E5%AD%90%E5%9B%BE%22%2C%22%E7%94%9F%E6%88%90%20GitHub%20Pages%22%2C%22%E4%B8%BA%20Flash%20%E5%8A%A0%E5%AF%86%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22EP%20%E9%80%9A%E8%BF%87%E8%83%BD%E5%8A%9B%E6%8E%A5%E5%8F%A3%E9%A2%86%E5%8F%96%E5%8F%AF%E6%89%A7%E8%A1%8C%E9%83%A8%E5%88%86%EF%BC%8C%E5%B9%B6%E4%BB%A5%E7%9B%B8%E5%90%8C%20runtime%20API%20%E6%8E%A5%E5%85%A5%E4%B8%8D%E5%90%8C%E7%A1%AC%E4%BB%B6%EF%BC%9B%E6%9C%AA%E6%94%AF%E6%8C%81%E9%83%A8%E5%88%86%E5%8F%AF%E8%83%BD%E7%95%99%E7%BB%99%20CPU%E3%80%82%22%7D%2C%7B%22prompt%22%3A%22%E4%B8%BA%E4%BB%80%E4%B9%88%E5%AD%90%E5%9B%BE%E5%88%87%E5%88%86%E5%8F%AF%E8%83%BD%E9%99%8D%E4%BD%8E%E7%AB%AF%E5%88%B0%E7%AB%AF%E6%80%A7%E8%83%BD%EF%BC%9F%22%2C%22options%22%3A%5B%22%E5%AE%83%E5%BF%85%E7%84%B6%E5%88%A0%E9%99%A4%E6%89%80%E6%9C%89%E7%AE%97%E5%AD%90%22%2C%22%E8%BE%B9%E7%95%8C%E4%BC%9A%E5%A2%9E%E5%8A%A0%E8%AE%BE%E5%A4%87%E9%97%B4%20copy%E3%80%81%E5%90%8C%E6%AD%A5%E4%B8%8E%E8%B0%83%E5%BA%A6%E5%BC%80%E9%94%80%22%2C%22%E5%AE%83%E4%BC%9A%E8%AE%A9%E6%9D%83%E9%87%8D%E5%8F%98%E6%88%90%E6%96%87%E6%9C%AC%22%2C%22%E5%AE%83%E8%87%AA%E5%8A%A8%E7%A6%81%E7%94%A8%20cache%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22%E6%AF%8F%E4%B8%AA%E5%88%87%E5%88%86%E8%BE%B9%E7%95%8C%E9%83%BD%E5%8F%AF%E8%83%BD%E6%90%AC%E8%BF%90%E6%BF%80%E6%B4%BB%E5%B9%B6%E5%90%8C%E6%AD%A5%E6%89%A7%E8%A1%8C%E5%99%A8%E3%80%82%E5%B0%91%E9%87%8F%E4%B8%8D%E6%94%AF%E6%8C%81%E7%AE%97%E5%AD%90%E4%B9%9F%E8%83%BD%E6%8A%8A%E5%8A%A0%E9%80%9F%E8%B7%AF%E5%BE%84%E6%89%93%E7%A2%8E%EF%BC%8C%E6%89%80%E4%BB%A5%E8%A6%81%E7%9C%8B%20trace%20%E8%80%8C%E9%9D%9E%E5%AE%A3%E4%BC%A0%E9%A1%B5%E3%80%82%22%7D%5D" novalidate>
+      <form class="quiz-form" data-quiz-payload="%5B%7B%22prompt%22%3A%22TTFT%20%E4%B8%BB%E8%A6%81%E5%8C%85%E5%90%AB%E5%93%AA%E4%BA%9B%E9%98%B6%E6%AE%B5%EF%BC%9F%22%2C%22options%22%3A%5B%22%E4%BB%85%20Decode%20%E9%87%87%E6%A0%B7%22%2C%22%E8%AF%B7%E6%B1%82%E5%A4%84%E7%90%86%E3%80%81tokenize%E3%80%81prefill%20%E4%B8%8E%E9%A6%96%20token%20%E4%BA%A7%E7%94%9F%E5%89%8D%E7%9A%84%E5%B7%A5%E4%BD%9C%22%2C%22%E4%BB%85%E7%BD%91%E7%BB%9C%20DNS%22%2C%22%E4%BB%85%E6%A8%A1%E5%9E%8B%E4%B8%8B%E8%BD%BD%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22%E9%A6%96%20token%20%E5%89%8D%E5%BF%85%E9%A1%BB%E5%A4%84%E7%90%86%E8%BE%93%E5%85%A5%E5%B9%B6%E6%89%A7%E8%A1%8C%20prompt%20prefill%EF%BC%9B%E5%9B%A0%E6%AD%A4%20TTFT%20%E5%92%8C%E5%90%8E%E7%BB%AD%20tokens%2Fs%20%E5%8F%97%E4%B8%8D%E5%90%8C%E5%B7%A5%E4%BD%9C%E8%B4%9F%E8%BD%BD%E4%B8%BB%E5%AF%BC%E3%80%82%22%7D%2C%7B%22prompt%22%3A%22ONNX%20Runtime%20Execution%20Provider%20%E7%9A%84%E8%81%8C%E8%B4%A3%E6%98%AF%EF%BC%9F%22%2C%22options%22%3A%5B%22%E8%AE%AD%E7%BB%83%20tokenizer%22%2C%22%E8%AF%86%E5%88%AB%E5%B9%B6%E6%89%A7%E8%A1%8C%E8%87%AA%E5%B7%B1%E6%94%AF%E6%8C%81%E7%9A%84%E8%8A%82%E7%82%B9%E6%88%96%E5%AD%90%E5%9B%BE%22%2C%22%E7%94%9F%E6%88%90%20GitHub%20Pages%22%2C%22%E4%B8%BA%20Flash%20%E5%8A%A0%E5%AF%86%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22EP%20%E9%80%9A%E8%BF%87%E8%83%BD%E5%8A%9B%E6%8E%A5%E5%8F%A3%E9%A2%86%E5%8F%96%E5%8F%AF%E6%89%A7%E8%A1%8C%E9%83%A8%E5%88%86%EF%BC%8C%E5%B9%B6%E4%BB%A5%E7%9B%B8%E5%90%8C%20runtime%20API%20%E6%8E%A5%E5%85%A5%E4%B8%8D%E5%90%8C%E7%A1%AC%E4%BB%B6%EF%BC%9B%E6%9C%AA%E6%94%AF%E6%8C%81%E9%83%A8%E5%88%86%E5%8F%AF%E8%83%BD%E7%95%99%E7%BB%99%20CPU%E3%80%82%22%7D%2C%7B%22prompt%22%3A%22FPGA%20%E6%89%A7%E8%A1%8C%E5%8F%97%E6%94%AF%E6%8C%81%E7%9A%84%E5%AD%90%E5%9B%BE%E6%AF%94%20CPU%20%E6%9B%B4%E5%BF%AB%E3%80%82%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8D%B8%E8%BD%BD%E5%90%8E%EF%BC%8C%E5%AE%8C%E6%95%B4%E8%AF%B7%E6%B1%82%E4%BB%8D%E5%8F%AF%E8%83%BD%E5%8F%98%E6%85%A2%EF%BC%9F%22%2C%22options%22%3A%5B%22%E5%88%86%E5%8C%BA%E6%80%BB%E4%BC%9A%E5%88%A0%E6%8E%89%E6%89%80%E6%9C%89%E4%B8%8D%E5%8F%97%E6%94%AF%E6%8C%81%E7%9A%84%E7%AE%97%E5%AD%90%22%2C%22%E5%88%86%E5%8C%BA%E8%BE%B9%E7%95%8C%E7%9A%84%E5%A4%8D%E5%88%B6%E3%80%81%E5%90%8C%E6%AD%A5%E5%92%8C%E8%B0%83%E5%BA%A6%E5%BC%80%E9%94%80%E5%8F%AF%E8%83%BD%E8%B6%85%E8%BF%87%20kernel%20%E7%9C%81%E4%B8%8B%E7%9A%84%E6%97%B6%E9%97%B4%22%2C%22%E5%8F%AA%E8%A6%81%E5%AD%90%E5%9B%BE%E6%9B%B4%E5%BF%AB%EF%BC%8C%E4%BB%BB%E4%BD%95%E6%89%B9%E9%87%8F%E4%B8%8B%E7%9A%84%E5%90%9E%E5%90%90%E9%83%BD%E4%B8%80%E5%AE%9A%E6%9B%B4%E9%AB%98%22%2C%22FPGA%20bitstream%20%E4%BC%9A%E6%B6%88%E9%99%A4%E7%94%9F%E6%88%90%20token%20%E4%B9%8B%E9%97%B4%E7%9A%84%E4%BE%9D%E8%B5%96%22%5D%2C%22answer%22%3A1%2C%22explanation%22%3A%22%E5%85%B6%E4%BD%99%E8%AE%A1%E7%AE%97%E5%9B%BE%E4%BB%8D%E8%A6%81%E5%9C%A8%E5%88%AB%E5%A4%84%E6%89%A7%E8%A1%8C%EF%BC%8C%E6%AF%8F%E4%B8%AA%E5%88%87%E5%88%86%E8%BE%B9%E7%95%8C%E9%83%BD%E5%8F%AF%E8%83%BD%E6%90%AC%E8%BF%90%E6%95%B0%E6%8D%AE%E6%88%96%E5%90%8C%E6%AD%A5%E8%AE%BE%E5%A4%87%E3%80%82%E6%98%AF%E5%90%A6%E4%BF%9D%E7%95%99%E5%8D%B8%E8%BD%BD%EF%BC%8C%E8%A6%81%E7%9C%8B%E5%8C%85%E5%90%AB%E4%BC%A0%E8%BE%93%E5%92%8C%E5%9B%9E%E9%80%80%E7%9A%84%E5%AE%8C%E6%95%B4%E8%B7%AF%E5%BE%84%E8%83%BD%E5%90%A6%E8%83%9C%E8%BF%87%20CPU%20%E5%9F%BA%E7%BA%BF%E3%80%82%22%7D%5D" novalidate>
 
           <fieldset class="question-card" data-question="0">
             <legend>1. TTFT 主要包含哪些阶段？</legend>
@@ -308,9 +349,9 @@ for request in scheduler:
           </fieldset>
 
           <fieldset class="question-card" data-question="2">
-            <legend>3. 为什么子图切分可能降低端到端性能？</legend>
+            <legend>3. FPGA 执行受支持的子图比 CPU 更快。为什么卸载后，完整请求仍可能变慢？</legend>
 
-            <label class="quiz-option"><input type="radio" name="question-2" value="0"> <span>它必然删除所有算子</span></label><label class="quiz-option"><input type="radio" name="question-2" value="1"> <span>边界会增加设备间 copy、同步与调度开销</span></label><label class="quiz-option"><input type="radio" name="question-2" value="2"> <span>它会让权重变成文本</span></label><label class="quiz-option"><input type="radio" name="question-2" value="3"> <span>它自动禁用 cache</span></label>
+            <label class="quiz-option"><input type="radio" name="question-2" value="0"> <span>分区总会删掉所有不受支持的算子</span></label><label class="quiz-option"><input type="radio" name="question-2" value="1"> <span>分区边界的复制、同步和调度开销可能超过 kernel 省下的时间</span></label><label class="quiz-option"><input type="radio" name="question-2" value="2"> <span>只要子图更快，任何批量下的吞吐都一定更高</span></label><label class="quiz-option"><input type="radio" name="question-2" value="3"> <span>FPGA bitstream 会消除生成 token 之间的依赖</span></label>
             <div class="answer-explanation" hidden></div>
           </fieldset>
 

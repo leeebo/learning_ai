@@ -374,7 +374,7 @@ const course = [
   revise(old[10], 14, {
     t: "LLM Runtime",
     s: "Organize model packages, generation loops, and heterogeneous backends into an observable execution path",
-    goal: "Understand how a runtime loads models, manages sessions, schedules Prefill and Decode, samples, streams, and cancels, then compare CPU, GPU, and NPU backends, compilation modes, subgraph partitions, and fallback with a layered acceptance matrix.",
+    goal: "Understand how a runtime loads models, manages sessions, schedules Prefill and Decode, samples, streams, and cancels. Compare CPU, GPU, and NPU backends, compilation, partitions, and fallback with a layered acceptance matrix, then assess when FPGA offload is worthwhile.",
     concept: ["Model loading, mmap, and process resources", "Prefill/Decode, sampling, streaming, and cancellation", "Runtime, graph compiler, backend, and hardware layers", "CPU/GPU/NPU partitions and boundary copies", "Fallback, observability, and framework acceptance"],
     analogy: "Like a dispatch workshop with several production lines: the runtime accepts jobs, owns work in progress, and sets cadence; a compiler creates routes; each backend executes supported operations; every cross-line transfer and rework event must be recorded.",
     diagram: "model package → loader/compiler → runtime request loop\n                                  │\n       CPU baseline ↔ GPU delegate ↔ NPU partition\n queue → prefill → decode → sample → stream / cancel / reclaim",
@@ -385,7 +385,20 @@ const course = [
     lesson: [old[10].lesson[0], old[10].lesson[2], old[10].lesson[3], old[12].lesson[0], old[12].lesson[1], old[12].lesson[2], old[12].lesson[4]],
     pitfall: "Treating model loading as completed framework support, or comparing only brands and peak tokens/s. Prove tokenizer and template consistency, actual target-backend placement, explainable boundary copies, visible fallback, and complete session-state reclamation after cancellation and failure.",
     references: [["Official llama.cpp repository", "https://github.com/ggml-org/llama.cpp"], old[12].references[0], old[12].references[1]],
-    quiz: [old[10].quiz[0], old[12].quiz[0], old[12].quiz[2]],
+    quiz: [
+      old[10].quiz[0], old[12].quiz[0],
+      {
+        prompt: "An FPGA runs a supported subgraph faster than the CPU. Why can offloading it still make the full request slower?",
+        options: [
+          "Partitioning always deletes the unsupported operators",
+          "Copies, synchronization, and scheduling at the partition boundary can cost more than the kernel saves",
+          "A faster subgraph guarantees more throughput at any batch size",
+          "An FPGA bitstream removes the dependency between generated tokens",
+        ],
+        answer: 1,
+        explanation: "The rest of the graph still runs somewhere, and each cut can move data or synchronize devices. Compare the full path with the CPU baseline, including transfers and fallback, before keeping the offload.",
+      },
+    ],
     readingMinutes: 20,
     keywords: [old[10].keywords[0], old[10].keywords[3], old[12].keywords[0], old[12].keywords[1]],
     recap: "The first six days established the conventional edge-model execution chain, and Days 7–13 added LLM inputs, architecture, Attention, bounded decisions, KV, and model packages. This chapter places those static contracts inside a real runtime so request scheduling and heterogeneous backends become one traceable data and control path.",
@@ -397,6 +410,7 @@ const course = [
     },
     visual: old[12].visual,
     analogyDetail: old[10].analogyDetail,
+    supplement: require("./en-fpga.cjs"),
   }),
   revise(old[15], 15, {
     t: "LLM Performance and Infrastructure", s: "Trace single-machine TTFT and ITL into cluster data movement, topology, and SLOs", goal: "Use reproducible experiments to localize device inference bottlenecks, then understand how training parallelism, KV scheduling, Prefill/Decode disaggregation, and serving SLOs extend the same ledger to clusters.",

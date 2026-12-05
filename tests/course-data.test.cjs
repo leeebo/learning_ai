@@ -92,7 +92,8 @@ function assertIcon(value, label) {
 
 function validateDay(day, locale, expectedNumber) {
   const label = `${locale} Day ${expectedNumber}`;
-  assertExactKeys(day, day.infra ? advancedDayKeys : dayKeys, label);
+  const keys = day.infra ? advancedDayKeys : dayKeys;
+  assertExactKeys(day, day.supplement ? [...keys, "supplement"] : keys, label);
   assert.equal(day.n, expectedNumber, `${label} must use contiguous numbering`);
 
   for (const field of ["t", "s", "goal", "analogy", "diagram", "code", "lab", "pitfall", "recap", "nextPreview"]) {
@@ -352,6 +353,59 @@ test("the multimodal chapter covers each modality, training, and mixed inference
     expected.forEach(pattern => assert.match(prose, pattern));
     assert.equal(day.next, null);
     assert.deepEqual(day.quiz.map(question => question.answer), [1, 2, 3]);
+  }
+});
+
+test("Day 14 pre-renders the bilingual FPGA guide, exercise, sources, and quiz", () => {
+  const supplements = [courseZh, courseEn].map(course => {
+    assert.deepEqual(course.filter(day => day.supplement).map(day => day.n), [14]);
+    return course[13].supplement;
+  });
+  assert.deepEqual(supplements[0].references.map(([, url]) => url), supplements[1].references.map(([, url]) => url));
+  assert.equal(supplements[0].exercise.code, supplements[1].exercise.code);
+  assert.equal(supplements[0].exercise.steps.length, supplements[1].exercise.steps.length);
+  assert.deepEqual(supplements[0].sections.map(item => item.paragraphs.length), supplements[1].sections.map(item => item.paragraphs.length));
+
+  for (const [relativePath, topics] of [
+    ["day14.html", [/传统神经网络/u, /LLM.*研究/u, /展望/u, /ESP32/u]],
+    ["en/day14.html", [/neural network/iu, /LLM.*research/iu, /outlook/iu, /ESP32/u]],
+  ]) {
+    const { course, copy } = pageContext(relativePath);
+    const day = course[13];
+    const guide = day.supplement;
+    assertExactKeys(guide, ["id", "title", "verifiedOn", "sections", "exercise", "references"], relativePath);
+    assertExactKeys(guide.exercise, ["title", "steps", "code"], relativePath);
+    assert.equal(guide.id, "fpga");
+    assert.equal(guide.verifiedOn, courseMeta.fpgaVerifiedOn);
+    assert.match(guide.verifiedOn, /^\d{4}-\d{2}-\d{2}$/u);
+    assert.equal(guide.sections.length, topics.length);
+    topics.forEach((topic, index) => assert.match(guide.sections[index].title, topic));
+    assert.deepEqual(day.quiz.map(question => question.answer), [1, 1, 1]);
+    assert.match(day.quiz[2].prompt, /FPGA/u);
+    assert.match(day.goal, /FPGA/u);
+
+    for (const base of [ROOT, SITE_ROOT]) {
+      const html = read(base, relativePath);
+      assert.ok(html.includes('href="#fpga"'));
+      assert.ok(html.includes('id="fpga"'));
+      assert.ok(html.includes(`<h2 id="fpga-title">${escapeHtml(guide.title)}</h2>`));
+      assert.ok(html.includes(`<time datetime="${guide.verifiedOn}">${guide.verifiedOn}</time>`));
+      for (const { title, paragraphs } of guide.sections) {
+        assert.ok(html.includes(`<h3>${escapeHtml(title)}</h3>`));
+        paragraphs.forEach(paragraph => assert.ok(html.includes(`<p>${escapeHtml(paragraph)}</p>`)));
+      }
+      assert.ok(html.includes(`<h3>${escapeHtml(guide.exercise.title)}</h3>`));
+      guide.exercise.steps.forEach(step => assert.ok(html.includes(`<li>${escapeHtml(step)}</li>`)));
+      assert.ok(html.includes(`<pre class="code"><code>${escapeHtml(guide.exercise.code)}</code></pre>`));
+      assert.ok(html.includes(escapeHtml(day.quiz[2].prompt)));
+      guide.references.forEach(([label, url]) => {
+        assertHttpsUrl(url, label);
+        assert.ok(html.includes(`href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label + copy.sourceSuffix)}</a>`));
+      });
+    }
+
+    const home = read(SITE_ROOT, path.join(path.dirname(relativePath), "index.html"));
+    assert.ok(home.includes(escapeHtml(day.goal)));
   }
 });
 
